@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Мои запасы</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@400..800&amp;display=swap">
+  <link rel="stylesheet" href="./stock-form.css">
+  <script src="./stock-form.js" defer></script>
+</head>
+<body>
+  <main class="stock-page">
+    <header class="stock-header">
+      <h1>Мои запасы</h1>
+      <button id="stock-add" class="stock-primary" type="button">
+        Добавить продукт
+      </button>
+    </header>
+
+    <p id="stock-status" role="status"></p>
+    <p id="stock-page-error" class="stock-error" role="alert"></p>
+    <ul id="stock-list"></ul>
+  </main>
+
+  <dialog id="stock-panel" class="stock-panel" aria-labelledby="stock-title"
+    aria-describedby="stock-description">
+    <header class="stock-header">
+      <h2 id="stock-title">Добавить продукт</h2>
+      <p id="stock-description">Заполни информацию о новом продукте <span aria-hidden="true">♡</span></p>
+      <button id="stock-close" class="stock-close" type="button"
+        aria-label="Закрыть форму">×</button>
+    </header>
+
+    <form id="stock-form" class="stock-form" novalidate>
+      <label class="stock-field">
+        <span>Наименование продукта <span class="stock-required" aria-hidden="true">*</span></span>
+        <input name="name" required placeholder="Например, творог"
+          aria-describedby="error-name">
+        <span id="error-name" class="stock-error"></span>
+      </label>
+
+      <div class="stock-row">
+        <label class="stock-field">
+          <span>Количество <span class="stock-required" aria-hidden="true">*</span></span>
+          <input name="quantity" type="number" step="any" placeholder="0" required
+            aria-describedby="error-quantity">
+          <span id="error-quantity" class="stock-error"></span>
+        </label>
+
+        <label class="stock-field">
+          Единица измерения
+          <select name="unit" aria-describedby="error-unit">
+            <option value="шт">шт.</option>
+            <option value="кг">кг</option>
+            <option value="г">г</option>
+            <option value="л">л</option>
+            <option value="мл">мл</option>
+          </select>
+          <span id="error-unit" class="stock-error"></span>
+        </label>
+      </div>
+
+      <label class="stock-field">
+        Категория
+        <select name="category_id" aria-describedby="error-category_id">
+          <option value="">Выберите категорию</option>
+          <option value="1">Молочные продукты</option>
+          <option value="2">Крупы</option>
+          <option value="3">Овощи</option>
+        </select>
+        <span id="error-category_id" class="stock-error"></span>
+      </label>
+
+      <label class="stock-field">
+        Место хранения
+        <select name="storage_id" aria-describedby="error-storage_id">
+          <option value="">Выберите место хранения</option>
+          <option value="1">Холодильник</option>
+          <option value="2">Морозильник</option>
+          <option value="3">Кухонный шкаф</option>
+        </select>
+        <span id="error-storage_id" class="stock-error"></span>
+      </label>
+
+      <div class="stock-row">
+        <label class="stock-field">
+          Дата приобретения
+          <input name="purchase_date" type="date"
+            aria-describedby="error-purchase_date">
+          <span id="error-purchase_date" class="stock-error"></span>
+        </label>
+
+        <label class="stock-field">
+          Срок годности
+          <input name="expiration_date" type="date"
+            aria-describedby="error-expiration_date">
+          <span id="error-expiration_date" class="stock-error"></span>
+        </label>
+      </div>
+
+      <label class="stock-field">
+        Комментарий
+        <textarea name="comment" rows="2" placeholder="Дополнительная информация о продукте"
+          aria-describedby="error-comment"></textarea>
+        <span id="error-comment" class="stock-error"></span>
+      </label>
+
+      <p id="stock-form-error" class="stock-error" role="alert"></p>
+
+      <footer class="stock-actions">
+        <button id="stock-cancel" class="stock-cancel" type="button">Отмена</button>
+        <button id="stock-save" class="stock-save" type="submit">
+          Сохранить продукт
+        </button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="stock-delete-dialog" class="stock-delete-dialog"
+    aria-labelledby="stock-delete-title" aria-describedby="stock-delete-text">
+    <div class="stock-delete-icon" aria-hidden="true">
+      <span class="stock-delete-bin"></span>
+    </div>
+    <h2 id="stock-delete-title">Удалить продукт?</h2>
+    <p id="stock-delete-text">Вы уверены, что хотите удалить <strong>„<span id="stock-delete-name"></span>“</strong>? Это действие нельзя отменить</p>
+    <p id="stock-delete-error" class="stock-error" role="alert"></p>
+    <footer class="stock-actions">
+      <button id="stock-delete-cancel" class="stock-cancel" type="button" autofocus>Отмена</button>
+      <button id="stock-delete-confirm" class="stock-danger" type="button">Удалить</button>
+    </footer>
+  </dialog>
+</body>
+</html>
