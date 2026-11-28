@@ -11,361 +11,354 @@ const addButton = document.querySelector('#stock-add');
 const saveButton = document.querySelector('#stock-save');
 const closeButton = document.querySelector('#stock-close');
 const cancelButton = document.querySelector('#stock-cancel');
-const list = document.querySelector('#stock-list');
 const statusMessage = document.querySelector('#stock-status');
 const pageError = document.querySelector('#stock-page-error');
 const formError = document.querySelector('#stock-form-error');
+const retryButton = document.querySelector('#stock-retry');
+const loadingMessage = document.querySelector('#stock-loading');
+const apiBase = (document.documentElement.dataset.apiBase ?? '').replace(/\/+$/, '');
+const inventoryPath = '/inventory/';
+
+const searchInput = document.querySelector('.products__search');
+const statusFilter = document.querySelector('.products__filter');
+const sortSelect = document.querySelector('.products__sort');
+const locationFilter = document.querySelector('.products__location');
+const categoryFilter = document.querySelector('.products__category');
+const productList = document.querySelector('.products__list');
+const count = document.querySelector('.products__count');
+const emptyStock = document.querySelector('#empty-stock');
+const emptySearch = document.querySelector('#empty-search');
+const statValues = document.querySelectorAll('[data-stat]');
 
 const fields = [
-  'name', 'quantity', 'unit', 'category_id', 'storage_id',
-  'purchase_date', 'expiration_date', 'comment'
+  'name', 'quantity', 'unit', 'category_id', 'storage_location_id',
+  'purchase_date', 'expiry_date', 'comment'
 ];
+const controls = Object.fromEntries(fields.map((name) => [name, form.elements.namedItem(name)]));
+const fieldErrors = Object.fromEntries(fields.map((name) => [name, document.getElementById(`error-${name}`)]));
+const expiryStyles = {
+  fresh: 'good',
+  expiring_soon: 'soon',
+  expired: 'expired',
+  no_date: 'none'
+};
 
-let editingId = null;
+let products = [];
+let storageLocations = new Map();
+let editing = null;
+let deleting = null;
 let saving = false;
+let removing = false;
+let opening = false;
 
-const STORAGE_KEY = 'kursach-stocks-v1';
-const UPDATE_METHOD = 'PATCH';
-
-const demoProducts = [{
-  id: 1,
-  name: 'Творог',
-  quantity: 2,
-  unit: 'шт',
-  category_id: 1,
-  storage_id: 1,
-  purchase_date: '2026-11-10',
-  expiration_date: '2026-11-15',
-  comment: 'Для завтраков'
-}];
-
-let deletingId = null;
-let deleting = false;
-
-function readLocalProducts() {
-  const saved = localStorage.getItem(STORAGE_KEY);
-  if (saved === null) return demoProducts;
-  const products = JSON.parse(saved);
-  if (!Array.isArray(products)) {
-    throw new Error('Не удалось прочитать локальный список запасов.');
-  }
-  return products;
-}
-
-function writeLocalProducts(products) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(products));
-}
-
-// Локальный источник имитирует ответы API для проверки интерфейса.
-function localRequest(path, { method = 'GET', body } = {}) {
-  const products = readLocalProducts();
-  if (method === 'GET' && path === '') return Response.json(products);
-
-  const adding = method === 'POST' && path === '';
-  const existing = products.find((product) => productPath(product.id) === path);
-
-  if (!adding && !existing) {
-    return Response.json({ detail: 'Позиция не найдена.' }, { status: 404 });
-  }
-  if (method === 'GET') return Response.json(existing);
-
-  if (method === 'DELETE') {
-    writeLocalProducts(products.filter((product) => product.id !== existing.id));
-    return new Response(null, { status: 204 });
+async function request(path, { method = 'GET', body } = {}) {
+  let response;
+  try {
+    response = await fetch(`${apiBase}${path}`, {
+      method,
+      cache: 'no-store',
+      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body)
+    });
+  } catch {
+    throw new Error('Сервер недоступен. Проверь подключение и попробуй ещё раз.');
   }
 
-  if (!adding && method !== UPDATE_METHOD) {
-    return Response.json({ detail: 'Действие недоступно.' }, { status: 405 });
-  }
+  if (response.status === 204) return null;
 
-  const data = JSON.parse(body);
-
-  // Правило только для демонстрации формата ошибки FastAPI.
-  if (data.name.length > 80) {
-    return Response.json({
-      detail: [{
-        loc: ['body', 'name'],
-        msg: 'В тестовом режиме название должно быть не длиннее 80 символов.'
-      }]
-    }, { status: 422 });
-  }
-
-  const id = adding
-    ? products.reduce((maxId, product) => Math.max(maxId, product.id), 0) + 1
-    : existing.id;
-  const product = { ...existing, ...data, id };
-  const updated = adding
-    ? [...products, product]
-    : products.map((item) => item.id === id ? product : item);
-
-  writeLocalProducts(updated);
-  return Response.json(product, { status: adding ? 201 : 200 });
-}
-
-async function request(path = '', options = {}) {
-  // После согласования API здесь будет fetch вместо localRequest.
-  const response = localRequest(path, options);
   const contentType = response.headers.get('content-type') ?? '';
   const data = contentType.includes('json') ? await response.json() : null;
+  if (response.ok) return data;
 
-  if (!response.ok) {
-    const detail = data?.detail;
-    const message = typeof detail === 'string'
-      ? detail
-      : 'Не удалось выполнить запрос (' + response.status + ').';
-    const error = new Error(message);
-    error.detail = detail;
-    throw error;
-  }
-
-  return data;
+  const detail = data?.detail;
+  const fallback = `Не удалось выполнить запрос (${response.status}).`;
+  const error = new Error(typeof detail === 'string' ? detail : detail?.message || fallback);
+  error.issues = Array.isArray(data?.errors) ? data.errors : Array.isArray(detail) ? detail : [];
+  throw error;
 }
 
 function productPath(id) {
-  return `/${encodeURIComponent(id)}`;
+  return `${inventoryPath}${encodeURIComponent(id)}`;
+}
+
+function issueMessage(issue) {
+  return typeof issue === 'string' ? issue : issue?.message || issue?.msg || 'Проверь введённое значение.';
+}
+
+function errorMessage(error) {
+  return error.issues?.length ? error.issues.map(issueMessage).join('\n') : error.message;
 }
 
 function setFieldError(name, message) {
-  const input = form.elements.namedItem(name);
-  const output = document.getElementById(`error-${name}`);
-
-  output.textContent = message;
-
+  fieldErrors[name].textContent = message;
   if (message) {
-    input.setAttribute('aria-invalid', 'true');
+    controls[name].setAttribute('aria-invalid', 'true');
   } else {
-    input.removeAttribute('aria-invalid');
+    controls[name].removeAttribute('aria-invalid');
   }
 }
 
 function clearErrors() {
   formError.textContent = '';
-
-  for (const name of fields) {
-    setFieldError(name, '');
-  }
-}
-
-function errorMessage(error) {
-  if (error instanceof TypeError) {
-    return 'Не удалось выполнить операцию. Попробуйте ещё раз.';
-  }
-
-  if (typeof error.detail?.message === 'string') {
-    return error.detail.message;
-  }
-
-  return error.message || 'Не удалось выполнить операцию.';
+  for (const name of fields) setFieldError(name, '');
 }
 
 function showSaveError(error) {
-  // FastAPI обычно возвращает detail: [{ loc: ["body", "quantity"], msg: "..." }].
-  if (!Array.isArray(error.detail) || error.detail.length === 0) {
+  if (!error.issues?.length) {
     formError.textContent = errorMessage(error);
     return;
   }
 
   const generalMessages = [];
   let firstField = null;
-
-  for (const issue of error.detail) {
-    const location = Array.isArray(issue?.loc) ? issue.loc : [];
-    const fieldName = location[1];
-    const message = typeof issue === 'string'
-      ? issue
-      : issue?.msg || 'Проверь введённое значение.';
-
-    if (location[0] === 'body' && fields.includes(fieldName)) {
-      const output = document.getElementById('error-' + fieldName);
-      const previous = output.textContent;
-      setFieldError(fieldName, previous ? previous + '\n' + message : message);
-      firstField ??= fieldName;
+  for (const issue of error.issues) {
+    const location = typeof issue?.field === 'string' ? issue.field.split('.') : issue?.loc;
+    const [scope, field] = Array.isArray(location) ? location : [];
+    const name = scope === 'body' ? field : scope;
+    const message = issueMessage(issue);
+    if (fields.includes(name)) {
+      const previous = fieldErrors[name].textContent;
+      setFieldError(name, previous ? `${previous}\n${message}` : message);
+      firstField ??= name;
     } else {
       generalMessages.push(message);
     }
   }
 
-  formError.textContent = generalMessages.join(' ');
-  if (firstField) {
-    form.elements.namedItem(firstField).focus();
+  formError.textContent = generalMessages.join('\n');
+  if (firstField) controls[firstField].focus();
+}
+
+function populateSelect(select, entries) {
+  const initial = select.options[0];
+  select.replaceChildren(initial, ...entries.map(({ id, name }) => new Option(name, id)));
+}
+
+async function loadInventory() {
+  pageError.textContent = '';
+  retryButton.hidden = true;
+  loadingMessage.hidden = false;
+  try {
+    const [items, categories, locations] = await Promise.all([
+      request(inventoryPath), request('/categories/'), request('/storage-locations/')
+    ]);
+    storageLocations = new Map(locations.map(({ id, name }) => [id, name]));
+    populateSelect(controls.category_id, categories);
+    populateSelect(controls.storage_location_id, locations);
+    populateSelect(categoryFilter, categories);
+    populateSelect(locationFilter, locations);
+    products = items;
+    renderProducts();
+    addButton.disabled = false;
+  } catch (error) {
+    pageError.textContent = errorMessage(error);
+    retryButton.hidden = false;
+  } finally {
+    loadingMessage.hidden = true;
   }
 }
 
-async function loadProducts() {
-  pageError.textContent = '';
+function createCard(product) {
+  const card = document.createElement('article');
+  card.className = 'product-card';
 
-  try {
-    const products = await request();
+  const name = document.createElement('h3');
+  name.textContent = product.name;
+  const quantity = document.createElement('p');
+  quantity.className = 'product-card__quantity';
+  quantity.textContent = [product.quantity.toLocaleString('ru-RU'), product.unit].filter(Boolean).join(' ');
 
-    if (!Array.isArray(products)) {
-      throw new Error('Ожидался массив позиций. Проверь формат ответа GET.');
-    }
-
-    list.replaceChildren();
-
-    if (products.length === 0) {
-      const emptyItem = document.createElement('li');
-      emptyItem.textContent = 'Запасов пока нет.';
-      list.append(emptyItem);
-    }
-
-    for (const product of products) {
-      const item = document.createElement('li');
-      item.className = 'stock-list-item';
-
-      const description = document.createElement('span');
-      description.textContent =
-        `${product.name} · ${product.quantity} ${product.unit}`;
-
-      const editButton = document.createElement('button');
-      editButton.type = 'button';
-      editButton.textContent = 'Редактировать';
-      editButton.addEventListener('click', () => editProduct(product.id, editButton));
-
-      const deleteButton = document.createElement('button');
-      deleteButton.type = 'button';
-      deleteButton.textContent = 'Удалить';
-      deleteButton.addEventListener('click', () => openDeleteDialog(product));
-
-      const actions = document.createElement('div');
-      actions.className = 'stock-actions';
-      actions.append(editButton, deleteButton);
-      item.append(description, actions);
-      list.append(item);
-    }
-  } catch (error) {
-    pageError.textContent = errorMessage(error);
+  const location = document.createElement('p');
+  location.textContent = storageLocations.get(product.storage_location_id) ?? 'Место не указано';
+  const date = document.createElement('p');
+  if (product.expiry_date) {
+    const time = document.createElement('time');
+    time.dateTime = product.expiry_date;
+    time.textContent = product.expiry_date.split('-').reverse().join('.');
+    date.append(time);
+  } else {
+    date.textContent = 'Срок не указан';
   }
+
+  const footer = document.createElement('div');
+  footer.className = 'product-card__footer';
+  const status = document.createElement('span');
+  const style = expiryStyles[product.status] ?? 'none';
+  status.className = `product-card__status product-card__status--${style}`;
+  status.textContent = product.status_label;
+
+  const actions = document.createElement('div');
+  actions.className = 'product-card__actions';
+  const edit = document.createElement('button');
+  edit.type = 'button';
+  edit.className = 'product-card__edit';
+  edit.textContent = 'Редактировать';
+  edit.addEventListener('click', () => editProduct(product.id, edit));
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'product-card__delete';
+  remove.textContent = 'Удалить';
+  remove.addEventListener('click', () => openDeleteDialog(product));
+
+  actions.append(edit, remove);
+  footer.append(status, actions);
+  card.append(name, quantity, location, date, footer);
+  return card;
+}
+
+function renderProducts() {
+  const normalize = (value) => value.trim().toLocaleLowerCase('ru-RU').replaceAll('ё', 'е');
+  const query = normalize(searchInput.value);
+  const visible = products.filter((product) =>
+    normalize(product.name).includes(query) &&
+    (statusFilter.value === 'all' || product.status === statusFilter.value) &&
+    (categoryFilter.value === 'all' || String(product.category_id) === categoryFilter.value) &&
+    (locationFilter.value === 'all' || String(product.storage_location_id) === locationFilter.value)
+  );
+
+  visible.sort((first, second) => {
+    if (sortSelect.value === 'expiry') {
+      const firstDate = first.expiry_date ?? '9999-12-31';
+      const secondDate = second.expiry_date ?? '9999-12-31';
+      if (firstDate !== secondDate) return firstDate.localeCompare(secondDate);
+    }
+    return first.name.localeCompare(second.name, 'ru');
+  });
+
+  const totals = { total: products.length, fresh: 0, expiring_soon: 0, expired: 0, no_date: 0 };
+  for (const product of products) totals[product.status] += 1;
+  for (const stat of statValues) stat.textContent = totals[stat.dataset.stat];
+
+  productList.replaceChildren(...visible.map(createCard));
+  count.textContent = `${visible.length} из ${products.length}`;
+  emptyStock.hidden = products.length !== 0;
+  emptySearch.hidden = products.length === 0 || visible.length !== 0;
 }
 
 function fillField(name, value) {
-  const input = form.elements.namedItem(name);
+  const input = controls[name];
   const text = value == null ? '' : String(value);
-
-  // Сохраняем значение, если его пока нет среди временных вариантов HTML.
-  if (input instanceof HTMLSelectElement && text) {
-    const exists = Array.from(input.options).some((option) => option.value === text);
-    if (!exists) {
-      const option = new Option(text, text);
-      option.dataset.savedValue = '';
-      input.add(option);
-    }
+  if (input instanceof HTMLSelectElement && !Array.from(input.options).some((option) => option.value === text)) {
+    const option = new Option(text || 'Не указана', text);
+    option.dataset.savedValue = '';
+    input.add(option);
   }
-
   input.value = text;
 }
 
-function openForm(product = null, id = null) {
-  editingId = id;
+function readForm() {
+  return Object.fromEntries(new FormData(form));
+}
+
+function isWholeUnit(unit) {
+  return unit === 'шт' || unit === 'уп';
+}
+
+function updateQuantityInput() {
+  const whole = isWholeUnit(controls.unit.value);
+  controls.quantity.min = whole ? '1' : '0.01';
+  controls.quantity.max = whole ? '99999999' : '99999999.99';
+  controls.quantity.step = controls.quantity.min;
+  controls.quantity.inputMode = whole ? 'numeric' : 'decimal';
+}
+
+function openForm(product = null) {
   statusMessage.textContent = '';
-
-  for (const option of form.querySelectorAll('[data-saved-value]')) {
-    option.remove();
-  }
-
+  for (const option of form.querySelectorAll('[data-saved-value]')) option.remove();
   form.reset();
+  // После изменения списка вариантов возвращаем единицу измерения по умолчанию.
+  controls.unit.value = 'шт';
   clearErrors();
 
   title.textContent = product ? 'Редактировать продукт' : 'Добавить продукт';
   description.firstChild.textContent = product
     ? 'Измени информацию о продукте '
     : 'Заполни информацию о новом продукте ';
-  saveButton.textContent = product ? 'Сохранить изменения' : 'Сохранить продукт';
 
   if (product) {
-    for (const name of fields) {
-      fillField(name, product[name]);
-    }
+    for (const name of fields) fillField(name, product[name]);
   }
-
-  if (!panel.open) {
-    panel.showModal();
-  }
+  updateQuantityInput();
+  editing = product ? { id: product.id, initial: readProduct(readForm()) } : null;
+  setSaving(false);
+  panel.showModal();
+  panel.scrollTop = 0;
 }
 
 async function editProduct(id, button) {
-  pageError.textContent = '';
-  button.disabled = true;
+  if (opening || saving || removing) return;
 
+  opening = true;
+  pageError.textContent = '';
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = 'Загрузка…';
   try {
     const product = await request(productPath(id));
-
-    if (!product || typeof product !== 'object' || Array.isArray(product)) {
-      throw new Error('Сервер не вернул данные позиции.');
-    }
-
     if (!panel.open && !deleteDialog.open) {
-      openForm(product, id);
+      button.disabled = false;
+      button.focus();
+      openForm(product);
     }
   } catch (error) {
     pageError.textContent = errorMessage(error);
   } finally {
     button.disabled = false;
+    button.textContent = label;
+    opening = false;
   }
 }
 
-function readProduct() {
-  const values = Object.fromEntries(new FormData(form));
-
+function readProduct(values) {
   return {
     name: values.name.trim(),
     quantity: values.quantity === '' ? null : Number(values.quantity),
     unit: values.unit,
     category_id: values.category_id ? Number(values.category_id) : null,
-    storage_id: values.storage_id ? Number(values.storage_id) : null,
+    storage_location_id: values.storage_location_id ? Number(values.storage_location_id) : null,
     purchase_date: values.purchase_date || null,
-    expiration_date: values.expiration_date || null,
+    expiry_date: values.expiry_date || null,
     comment: values.comment.trim() || null
   };
 }
 
 function validateProduct(product) {
   const errors = {};
+  if (!product.name) errors.name = 'Укажи наименование продукта';
 
-  if (!product.name) {
-    errors.name = 'Укажи наименование продукта';
-  }
-
-  if (form.elements.quantity.validity.badInput) {
+  const quantityChanged = !editing ||
+    product.quantity !== editing.initial.quantity || product.unit !== editing.initial.unit;
+  if (controls.quantity.validity.badInput) {
     errors.quantity = 'Укажи число';
   } else if (product.quantity === null) {
     errors.quantity = 'Укажи количество';
   } else if (!Number.isFinite(product.quantity) || product.quantity <= 0) {
     errors.quantity = 'Количество должно быть больше нуля.';
+  } else if (quantityChanged && isWholeUnit(product.unit) && !Number.isInteger(product.quantity)) {
+    errors.quantity = 'Для штук и упаковок укажи целое количество.';
   }
 
-  if (form.elements.purchase_date.validity.badInput) {
+  if (controls.purchase_date.validity.badInput) {
     errors.purchase_date = 'Укажи корректную дату приобретения.';
   }
-
-  if (form.elements.expiration_date.validity.badInput) {
-    errors.expiration_date = 'Укажи корректный срок годности.';
-  } else if (
-    product.purchase_date &&
-    product.expiration_date &&
-    product.expiration_date < product.purchase_date
-  ) {
-    errors.expiration_date = 'Срок годности не может быть раньше даты приобретения.';
+  if (controls.expiry_date.validity.badInput) {
+    errors.expiry_date = 'Укажи корректный срок годности.';
   }
 
-  for (const [name, message] of Object.entries(errors)) {
-    setFieldError(name, message);
-  }
-
+  for (const [name, message] of Object.entries(errors)) setFieldError(name, message);
   const firstField = Object.keys(errors)[0];
-  if (firstField) {
-    form.elements.namedItem(firstField).focus();
-    return false;
-  }
-
-  return true;
+  if (firstField) controls[firstField].focus();
+  return !firstField;
 }
 
 function setSaving(value) {
   saving = value;
-  saveButton.disabled = value;
-  closeButton.disabled = value;
-  cancelButton.disabled = value;
+  form.setAttribute('aria-busy', String(value));
+  const label = editing ? 'Сохранить изменения' : 'Сохранить продукт';
+  saveButton.textContent = value ? 'Сохранение…' : label;
+  for (const control of [...Object.values(controls), saveButton, closeButton, cancelButton]) {
+    control.disabled = value;
+  }
 }
 
 form.addEventListener('submit', async (event) => {
@@ -373,48 +366,55 @@ form.addEventListener('submit', async (event) => {
   if (saving) return;
 
   clearErrors();
-  const product = readProduct();
+  const product = readProduct(readForm());
   if (!validateProduct(product)) return;
 
-  const isEditing = editingId !== null;
-  const path = isEditing ? productPath(editingId) : '';
+  const current = editing;
+  const body = current
+    ? Object.fromEntries(Object.entries(product).filter(([name, value]) => value !== current.initial[name]))
+    : product;
 
   setSaving(true);
-
   try {
-    await request(path, {
-      method: isEditing ? UPDATE_METHOD : 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(product)
+    const saved = await request(current ? productPath(current.id) : inventoryPath, {
+      method: current ? 'PATCH' : 'POST',
+      body
     });
-
+    products = current
+      ? products.map((item) => item.id === current.id ? saved : item)
+      : [...products, saved];
+    renderProducts();
     panel.close();
     addButton.focus();
-    statusMessage.textContent = isEditing
-      ? 'Изменения сохранены.'
-      : 'Продукт добавлен.';
-
-    await loadProducts();
+    statusMessage.textContent = current ? 'Изменения сохранены.' : 'Продукт добавлен.';
   } catch (error) {
+    setSaving(false);
     showSaveError(error);
   } finally {
-    setSaving(false);
+    if (saving) setSaving(false);
   }
 });
 
-addButton.addEventListener('click', () => {
-  if (!saving && !deleting) openForm();
-});
+function addProduct() {
+  if (!addButton.disabled && !opening && !saving && !removing) openForm();
+}
 
+addButton.addEventListener('click', addProduct);
+document.querySelector('#stock-add-empty').addEventListener('click', addProduct);
+controls.unit.addEventListener('change', () => {
+  updateQuantityInput();
+  setFieldError('quantity', '');
+});
+controls.quantity.addEventListener('input', () => setFieldError('quantity', ''));
 closeButton.addEventListener('click', () => panel.close());
 cancelButton.addEventListener('click', () => panel.close());
-
 panel.addEventListener('cancel', (event) => {
   if (saving) event.preventDefault();
 });
 
 function openDeleteDialog(product) {
-  deletingId = product.id;
+  if (opening || saving || removing) return;
+  deleting = product;
   statusMessage.textContent = '';
   deleteError.textContent = '';
   deleteName.textContent = product.name;
@@ -422,32 +422,43 @@ function openDeleteDialog(product) {
 }
 
 deleteCancel.addEventListener('click', () => deleteDialog.close());
-
 deleteDialog.addEventListener('cancel', (event) => {
-  if (deleting) event.preventDefault();
+  if (removing) event.preventDefault();
 });
 
 deleteConfirm.addEventListener('click', async () => {
-  if (deleting || deletingId === null) return;
+  if (removing || !deleting) return;
 
-  deleting = true;
+  removing = true;
   deleteConfirm.disabled = true;
+  deleteConfirm.textContent = 'Удаление…';
   deleteCancel.disabled = true;
   deleteError.textContent = '';
-
   try {
-    await request(productPath(deletingId), { method: 'DELETE' });
+    await request(productPath(deleting.id), { method: 'DELETE' });
+    products = products.filter((product) => product.id !== deleting.id);
+    renderProducts();
     deleteDialog.close();
-    await loadProducts();
     addButton.focus();
     statusMessage.textContent = 'Продукт удалён.';
   } catch (error) {
     deleteError.textContent = errorMessage(error);
   } finally {
-    deleting = false;
+    removing = false;
     deleteConfirm.disabled = false;
+    deleteConfirm.textContent = 'Удалить';
     deleteCancel.disabled = false;
   }
 });
 
-loadProducts();
+searchInput.addEventListener('input', () => {
+  if (!addButton.disabled) renderProducts();
+});
+for (const filter of [statusFilter, sortSelect, locationFilter, categoryFilter]) {
+  filter.addEventListener('change', () => {
+    if (!addButton.disabled) renderProducts();
+  });
+}
+retryButton.addEventListener('click', loadInventory);
+
+loadInventory();
